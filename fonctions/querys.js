@@ -284,6 +284,13 @@ function generateCloneQuery(table, pkName, columns, id2clone, newId = null, excl
     
     const insertColumns = [pkName, ...columnsWithoutPk].join(', ');
 
+    // Colonnes de date de création : la copie prend la date du jour, pas celle de l'original.
+    const DATE_CREATION_PAR_TABLE = {
+        'opegerer.projets': ['date_crea'],
+        'opegerer.operations': ['date_ajout'],
+    };
+    const colonnesDateCreation = DATE_CREATION_PAR_TABLE[table] || [];
+
     // On adapte le SELECT pour ajouter le suffixe à nom_mo (si pas exclu)
     // et pour forcer les colonnes présentes dans overrideValues à une valeur donnée
     // (ex: ref_uuid_proj pointant vers le nouveau projet cloné plutôt que l'ancien).
@@ -292,6 +299,8 @@ function generateCloneQuery(table, pkName, columns, id2clone, newId = null, excl
         ...columnsWithoutPk.map(col => {
             if (overrideValues && Object.prototype.hasOwnProperty.call(overrideValues, col)) {
                 return `'${overrideValues[col]}'`;
+            } else if (colonnesDateCreation.includes(col)) {
+                return 'now()';
             } else if (col === 'nom_mo') {
                 return `${col} || ' (cloné)'`;
             } else if (col === 'identifiant') {
