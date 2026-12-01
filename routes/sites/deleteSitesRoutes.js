@@ -515,12 +515,70 @@ router.delete("/conservateur/uuid_site=:uuid_site/uuid_ann=:uuid_ann", authentic
 // La route est maintenant gérée par handleDelete dans fonctions/routeHandlers.js
 // C'est plus propre et évite la duplication de code
 // On délègue la logique de suppression à handleDelete qui est un fichier à part, partagé entre plusieurs routes si besoin
-router.delete("/delete/:table/:uuidName=:id/:idBisName?/:idBis?", (req, res) => {
+//
+// handleDelete insère le nom de table et de colonne de l'URL dans le SQL : la route n'accepte que les couples
+// (table, colonnes) ci-dessous, ceux qu'utilise le front (relevés dans sites_cenca le 2026-12-01), et exige un JWT.
+// Une table absente de la liste répond 403 : l'ajouter ici si le front en a besoin.
+const SUPPRESSIONS_GENERIQUES = {
+    "opegerer.projets": ["uuid_proj"],
+    "opegerer.operations": ["uuid_ope"],
+    "opegerer.objectifs": ["uuid_objectif"],
+    "opegerer.localisations": ["loc_id"],
+    "opegerer.operation_animaux": ["uuid_ope", "checkbox_id"],
+    "opegerer.operation_financeurs": ["uuid_ope", "checkbox_id"],
+    "sitcenca.actes_mfu": ["uuid_acte"],
+    "sitcenca.actes_mfu_multi": ["ref_uuid_acte"],
+    "sitcenca.parcelles_mfu": ["uuid_parcelle"],
+    "sitcenca.projets_mfu": ["pmfu_id"],
+};
+
+// Données rattachées à un projet MFU qui empêchent sa suppression : opérations des projets autres localisées
+// sur lui (opeautres.localisations « PMFU_<id> », sans clé étrangère) et sites qui lui sont reliés (ref_pmfu_id,
+// ex. ancien « Autre site » gardé lors d'un passage en projet MFU : le lien serait perdu).
+async function dependancesProjetMfu(pmfuId) {
+    const r = await pool.query(
+        `SELECT (SELECT count(*) FROM opeautres.localisations WHERE cd_localisation = 'PMFU_' || $1::int)::int AS operations,
+                (SELECT count(*) FROM sitcenca.sites WHERE ref_pmfu_id = $1::int)::int AS sites`,
+        [pmfuId]
+    );
+    const { operations, sites } = r.rows[0];
+    return [
+        operations && `${operations} opération${operations > 1 ? "s" : ""} de projets autres localisée${operations > 1 ? "s" : ""} sur ce projet`,
+        sites && `${sites} site${sites > 1 ? "s" : ""} relié${sites > 1 ? "s" : ""} à ce projet`,
+    ].filter(Boolean);
+}
+
+router.delete("/delete/:table/:uuidName=:id/:idBisName?/:idBis?", authenticateToken, async (req, res) => {
+    const { table, uuidName, idBisName, idBis } = req.params;
+    const colonnes = SUPPRESSIONS_GENERIQUES[table];
+    const attendu = colonnes && colonnes[0] === uuidName
+        && (colonnes.length === 2 ? colonnes[1] === idBisName && idBis !== undefined : idBisName === undefined);
+    if (!attendu) {
+        console.warn(`[suppression] refusée : ${table} / ${uuidName}${idBisName ? " / " + idBisName : ""} (${req.tokenInfos?.identifiant})`);
+        return res.status(403).json({ success: false, message: "Suppression non autorisée sur cette table.", code: 1 });
+    }
+    if (table === "sitcenca.projets_mfu") {
+        const pmfuId = parseInt(req.params.id, 10);
+        if (isNaN(pmfuId)) return res.status(400).json({ success: false, message: "pmfu_id invalide.", code: 1 });
+        try {
+            const dependances = await dependancesProjetMfu(pmfuId);
+            if (dependances.length) {
+                return res.status(409).json({
+                    success: false, code: 1,
+                    message: "Suppression impossible : " + dependances.join(", ") + ".",
+                    data: { dependances },
+                });
+            }
+        } catch (error) {
+            console.error("Erreur lors du contrôle du projet MFU " + pmfuId + " :", error);
+            return res.status(500).json({ success: false, message: "Erreur lors de la vérification du projet MFU.", code: 1 });
+        }
+    }
     handleDelete(req, res, pool);
 });
 
 // Supprimer un fichier
-router.delete("/delete/:table", (req, res) => {
+router.delete("/delete/:table", authenticateToken, (req, res) => {
     const table = req.params.table.split(".");
     const doc_path = req.query.doc_path;
     console.log("doc_path : " + doc_path);
