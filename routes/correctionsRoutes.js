@@ -12,7 +12,7 @@ const pool = require("../dbPool/poolConnect.js");
 const { authenticateToken } = require("../fonctions/fonctionsAuth.js");
 const {
     SQL_TABLEAU, CHAMPS, COLONNES, lireListes, lireValeurBase, memeValeur, preparerModifications,
-    enregistrerCorrections, appliquerCorrection, droitsSalarie, libelleValeur, vide,
+    enregistrerCorrections, appliquerCorrection, droitsSalarie, libelleValeur, nomsCommunes, vide,
 } = require("../fonctions/correctionsMasse.js");
 
 function sendError(res, message, err) {
@@ -76,13 +76,15 @@ async function lireLotDetaille(db, uuidLot) {
           WHERE c.lot = $1
           ORDER BY c.code_site NULLS LAST, c.nom_site, c.champ`, [uuidLot]);
     const listes = await lireListes(db);
+    // libellé : nom du code (listes) ou, pour les communes, noms des communes
+    const libelle = async (k, v) => (k.champ === "insee" ? nomsCommunes(db, v) : libelleValeur(listes, k.champ, v));
     for (const k of r.rows) {
-        k.valeur_avant_libelle = libelleValeur(listes, k.champ, k.valeur_avant);
-        k.valeur_nouvelle_libelle = libelleValeur(listes, k.champ, k.valeur_nouvelle);
+        k.valeur_avant_libelle = await libelle(k, k.valeur_avant);
+        k.valeur_nouvelle_libelle = await libelle(k, k.valeur_nouvelle);
         if (k.statut === "en_attente") {
             const base = await lireValeurBase(db, k.champ, k.cle);
             k.valeur_base = base.valeur;
-            k.valeur_base_libelle = libelleValeur(listes, k.champ, base.valeur);
+            k.valeur_base_libelle = await libelle(k, base.valeur);
             k.conflit = !base.existe || !memeValeur(CHAMPS[k.champ].type, base.valeur, k.valeur_avant);
         }
     }

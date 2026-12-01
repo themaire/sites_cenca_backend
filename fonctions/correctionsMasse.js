@@ -24,15 +24,15 @@ SELECT
     s.code,
     s.validite                                                    AS validite_site,
     s.actuel                                                      AS actuel_site,
-    coalesce(nullif(left(s.code, 2), ''), left(l.insee, 2))       AS departement,
+    coalesce(nullif(left(s.code, 2), ''), left(com.insee, 2))     AS departement,
     s.prem_ctr,
     s.typ_site,
     ts.libelle                                                    AS typ_site_libelle,
     mil.code                                                      AS milieu_principal,
     mil.libelle                                                   AS milieu_principal_libelle,
     coalesce(mil.nb, 0)::int                                      AS nb_milieux,
-    l.communes,
-    l.insee,
+    com.communes,
+    com.insee,
     e.bassin_agence,
     s.responsable,
     e.nom,
@@ -69,13 +69,19 @@ LEFT JOIN LATERAL (
       FROM esp.milieux_naturels m
       JOIN esp.typ_milieuxnat t ON t.cd_type = m.typ_milieu
      WHERE m.espace = s.espace) mil ON true
+LEFT JOIN LATERAL (
+    SELECT string_agg(lo.commune, '|' ORDER BY lo.commune) AS insee,
+           string_agg(coalesce(c."NOM_M", lo.commune), ', ' ORDER BY lo.commune) AS communes
+      FROM esp.localisations lo
+      LEFT JOIN terr.ign_commune c ON c."INSEE_COM" = lo.commune
+     WHERE lo.espace = s.espace) com ON true
 LEFT JOIN sitcenca.actes_mfu a       ON a.site = s.uuid_site
                                      OR EXISTS (SELECT 1 FROM sitcenca.actes_mfu_multi mm
                                                  WHERE mm.ref_uuid_acte = a.uuid_acte
                                                    AND mm.ref_uuid_site = s.uuid_site)
 LEFT JOIN sitcenca.typ_mfu tm        ON tm.cd_type = a.typ_mfu
 WHERE ($1::text IS NULL OR s.responsable = $1)
-  AND ($2::text IS NULL OR coalesce(nullif(left(s.code, 2), ''), left(l.insee, 2)) = $2)
+  AND ($2::text IS NULL OR coalesce(nullif(left(s.code, 2), ''), left(com.insee, 2)) = $2)
   AND ($3::text IS NULL OR s.uuid_site = $3)
 ORDER BY s.code NULLS LAST, e.nom, a.debut, a.uuid_acte`;
 
@@ -90,6 +96,9 @@ const CHAMPS = {
     nom:              { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "nom", type: "texte" },
     bassin_agence:    { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "bassin_agence", type: "texte", liste: "bassins_agences" },
     code_geologique:  { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "typ_geologie", type: "texte", liste: "typ_geologies" },
+    // Communes (relation 1-n esp.localisations) : valeur = liste des codes INSEE triés, « 08001|08002 ».
+    // À l'écriture, on retire les communes absentes de la liste et on ajoute les nouvelles.
+    insee:            { table: "esp.localisations", pk: "espace", cleLigne: "espace", colonne: "commune", type: "insee" },
     surface_totale:   { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "surface", type: "num" },
     debut:            { table: "sitcenca.actes_mfu", pk: "uuid_acte", cleLigne: "uuid_acte", colonne: "debut", type: "date" },
     fin_acte:         { table: "sitcenca.actes_mfu", pk: "uuid_acte", cleLigne: "uuid_acte", colonne: "fin", type: "date" },
@@ -101,6 +110,7 @@ const CHAMPS = {
     milieu_principal: { table: "esp.milieux_naturels", pk: "espace", cleLigne: "espace", colonne: "typ_milieu", type: "texte", liste: "typ_milieuxnat", obligatoire: true },
 };
 const TABLE_MILIEU = "esp.milieux_naturels";
+const TABLE_COMMUNES = "esp.localisations";
 // Date de modification renseignée à l'écriture
 const DATE_MODIF = { "sitcenca.actes_mfu": "date_modif" };
 const TYPES_SQL = { texte: "varchar", int: "integer", num: "numeric", bool: "boolean", date: "date" };
@@ -109,7 +119,7 @@ const TYPES_SQL = { texte: "varchar", int: "integer", num: "numeric", bool: "boo
 const COLONNES = [
     ["code", "texte"], ["validite_site", "bool"], ["actuel_site", "bool"], ["departement", "texte"],
     ["prem_ctr", "int"], ["typ_site", "texte", "typ_site_libelle"], ["milieu_principal", "texte", "milieu_principal_libelle"],
-    ["nb_milieux", "int"], ["communes", "texte"], ["insee", "texte"], ["bassin_agence", "texte"], ["responsable", "texte"],
+    ["nb_milieux", "int"], ["insee", "insee", "communes"], ["bassin_agence", "texte"], ["responsable", "texte"],
     ["nom", "texte"], ["code_geologique", "texte", "geologie_libelle"], ["surface_totale", "num"],
     ["fin_site", "texte"], ["alerte_fin", "int"], ["debut", "date"], ["fin_acte", "date"],
     ["code_type_acte", "texte", "type_acte"], ["type_proprietaire", "texte"], ["validite_acte", "bool"],
@@ -162,6 +172,14 @@ function normaliser(valeur, type) {
             if (["false", "faux", "non", "0", "f"].includes(v)) return "false";
             throw new Error(`booléen attendu (true / false) : « ${s} »`);
         }
+        case "insee": {
+            // Tableau ou texte séparé par | , ; ou espaces → codes uniques triés, joints par « | »
+            const codes = (Array.isArray(valeur) ? valeur.map(String) : s.split(/[|,;\s]+/))
+                .map((c) => c.trim().toUpperCase()).filter(Boolean);
+            const invalides = codes.filter((c) => !/^\d[\dAB]\d{3}$/.test(c));
+            if (invalides.length) throw new Error(`code INSEE invalide : ${invalides.join(", ")}`);
+            return codes.length ? [...new Set(codes)].sort().join("|") : null;
+        }
         case "date": {
             // AAAA-MM-JJ (ou JJ/MM/AAAA). Pas de date JS sérialisée en UTC : elle décalerait le jour.
             let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -210,6 +228,12 @@ async function lireValeurBase(db, nomChamp, cle) {
               WHERE m.espace = $1`, [cle]);
         return { existe: r.rows[0].espace === 1, valeur: r.rows[0].valeur, nb_milieux: r.rows[0].nb };
     }
+    if (c.table === TABLE_COMMUNES) {
+        const r = await db.query(
+            `SELECT EXISTS (SELECT 1 FROM esp.espaces WHERE uuid_espace = $1) AS existe,
+                    (SELECT string_agg(commune, '|' ORDER BY commune) FROM esp.localisations WHERE espace = $1) AS valeur`, [cle]);
+        return r.rows[0];
+    }
     const r = await db.query(`SELECT ${enTexte(c.colonne, c.type)} AS valeur FROM ${c.table} WHERE ${c.pk} = $1`, [cle]);
     return { existe: r.rows.length === 1, valeur: r.rows[0]?.valeur ?? null };
 }
@@ -255,6 +279,12 @@ async function preparerModification(db, m, listes) {
     if (c.liste && nouvelle !== null && !listes[c.liste].some((x) => x.code === nouvelle))
         return { erreur: `valeur inconnue « ${nouvelle} » (codes possibles : ${listes[c.liste].map((x) => x.code).join(", ")})` };
 
+    if (c.type === "insee" && nouvelle !== null) {
+        const codes = nouvelle.split("|");
+        const r = await db.query(`SELECT array_agg("INSEE_COM") AS connus FROM terr.ign_commune WHERE "INSEE_COM" = ANY($1)`, [codes]);
+        const inconnus = codes.filter((x) => !(r.rows[0].connus || []).includes(x));
+        if (inconnus.length) return { erreur: `commune inconnue : ${inconnus.join(", ")}` };
+    }
     const contexte = await lireContexteSite(db, m.uuid_site, m.champ, cle);
     if (contexte.erreur) return { erreur: contexte.erreur };
     const base = await lireValeurBase(db, m.champ, cle);
@@ -318,7 +348,20 @@ async function appliquerCorrection(client, k, validateur) {
     await client.query("SAVEPOINT correction");
     try {
         let r;
-        if (c.table === TABLE_MILIEU) {
+        if (c.table === TABLE_COMMUNES) {
+            // Verrou sur l'espace, puis la liste en base doit toujours être valeur_avant
+            await client.query("SELECT 1 FROM esp.espaces WHERE uuid_espace = $1 FOR UPDATE", [k.cle]);
+            const base = await lireValeurBase(client, k.champ, k.cle);
+            const nouvelles = k.valeur_nouvelle ? k.valeur_nouvelle.split("|") : [];
+            r = { rowCount: 0 };
+            if (base.existe && base.valeur === k.valeur_avant) {
+                await client.query("DELETE FROM esp.localisations WHERE espace = $1 AND NOT (commune = ANY($2))", [k.cle, nouvelles]);
+                await client.query(
+                    `INSERT INTO esp.localisations (commune, espace) SELECT unnest($2::text[]), $1
+                     ON CONFLICT (commune, espace) DO NOTHING`, [k.cle, nouvelles]);
+                r = { rowCount: 1 };
+            }
+        } else if (c.table === TABLE_MILIEU) {
             r = k.valeur_avant === null
                 ? await client.query(
                     `INSERT INTO esp.milieux_naturels (espace, typ_milieu, pourcentage)
@@ -383,8 +426,17 @@ function libelleValeur(listes, nomChamp, valeur) {
     return listes[liste].find((x) => x.code === valeur)?.libelle ?? null;
 }
 
+// Noms des communes d'une liste INSEE « 08001|08002 » (affichage des corrections)
+async function nomsCommunes(db, valeur) {
+    if (!valeur) return null;
+    const r = await db.query(
+        `SELECT string_agg(coalesce(c."NOM_M", x.code), ', ' ORDER BY x.code) AS noms
+           FROM unnest($1::text[]) AS x(code) LEFT JOIN terr.ign_commune c ON c."INSEE_COM" = x.code`, [valeur.split("|")]);
+    return r.rows[0].noms;
+}
+
 module.exports = {
     SQL_TABLEAU, CHAMPS, COLONNES, TABLE_MILIEU,
     lireListes, normaliser, memeValeur, lireValeurBase, preparerModifications, enregistrerCorrections,
-    appliquerCorrection, droitsSalarie, libelleValeur, vide,
+    appliquerCorrection, droitsSalarie, libelleValeur, nomsCommunes, vide,
 };

@@ -36,16 +36,21 @@ Toutes les routes sont sous `/corrections` et exigent `Authorization: Bearer <jw
 - Une ligne par couple (site, acte) ; un site sans acte a une ligne avec les colonnes d'acte vides.
   Un acte multi-sites apparaît sur la ligne de chaque site (`lien_acte` = `principal` / `secondaire`).
 - `uuid_site`, `espace`, `uuid_acte` sont les clés : les garder dans chaque ligne, ne pas les afficher en édition.
-- `type` : `texte`, `int`, `num`, `bool`, `date` (dates en `AAAA-MM-JJ`).
+- `type` : `texte`, `int`, `num`, `bool`, `date` (dates en `AAAA-MM-JJ`), `insee` (liste de communes).
 - Colonnes à code (`liste`) : liste déroulante alimentée par `listes[liste]` ; **on édite le code**,
   `colonne_libelle` sert à l'affichage. Dans `typ_mfu` et `typ_geologies` certains libellés sont partagés
   par plusieurs codes (« Autre » : C18, L18, L18/C18) : afficher « code - libellé ».
+- `insee` (type `insee`) : communes du site, codes INSEE triés joints par `|` (`51449|51571`), noms dans
+  `communes` (même ordre). Éditer avec un sélecteur multiple de communes (`/api-geo`) ; envoyer la **liste
+  complète** voulue (tableau `["51449", "51571"]` ou texte `51449|51571`), pas un ajout ou un retrait.
+  À la validation, les communes absentes de la liste sont retirées et les nouvelles ajoutées
+  (`esp.localisations`). Liste vide = site sans commune.
 - `milieu_principal` : non modifiable quand `nb_milieux > 1` (griser la cellule) ; ne peut pas être vidé.
 - `en_attente` : corrections déjà proposées (lots soumis, non décidées). Signaler la cellule
   (clé = `champ` + `cle`, la clé étant la valeur de la colonne `cle` de cette colonne dans la ligne).
 
 Champs modifiables : `code`, `validite_site`, `actuel_site`, `prem_ctr`, `typ_site` (site) ;
-`nom`, `bassin_agence`, `code_geologique`, `surface_totale`, `milieu_principal` (espace) ;
+`nom`, `bassin_agence`, `code_geologique`, `surface_totale`, `milieu_principal`, `insee` (espace) ;
 `debut`, `fin_acte`, `code_type_acte`, `validite_acte`, `acte_actuel` (acte).
 
 ## 2. Proposer des corrections
