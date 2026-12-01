@@ -98,6 +98,14 @@ Règles d'affichage et d'édition :
 - **Colonnes à code** (`liste`) : liste déroulante alimentée par `listes[liste]`, on édite le **code**. Dans
   `typ_mfu` et `typ_geologies`, plusieurs codes partagent le même libellé (« Autre » : C18, L18, L18/C18) :
   afficher « code - libellé » dans la liste.
+- **`typ_site` = `PMFU` « Projet MFU »** : entrée ajoutée à `listes.typ_sites`, proposée seulement pour un site
+  « Autre site » (`typ_site` 4). Elle sert à transformer un ancien « projet de site » saisi comme site en
+  vrai projet MFU. À la validation, le backend crée le projet (`sitcenca.projets_mfu`), puis supprime le site,
+  ou le garde invalidé et relié au projet s'il est le lieu d'opérations de projets autres ; un site qui a
+  des actes, des travaux, un plan de gestion ou une géométrie est refusé dès l'envoi (message en `erreurs`).
+  Le `motif` de la correction appliquée donne le numéro du projet créé : l'afficher (lien vers la fiche
+  du projet MFU) dans « Mes envois » et dans le bilan du cadre. Afficher un avertissement avant l'envoi
+  (« le site sera supprimé ou invalidé à la validation »).
 - **`milieu_principal`** : non modifiable si `nb_milieux > 1` (griser, info-bulle « plusieurs milieux :
   modifier depuis la fiche du site ») ; ne peut pas être vidé.
 - **`insee`** (communes du site, relation 1-n) : sélecteur **multiple** de communes. Réutiliser ce que la

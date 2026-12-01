@@ -45,6 +45,11 @@ Toutes les routes sont sous `/corrections` et exigent `Authorization: Bearer <jw
   complète** voulue (tableau `["51449", "51571"]` ou texte `51449|51571`), pas un ajout ou un retrait.
   À la validation, les communes absentes de la liste sont retirées et les nouvelles ajoutées
   (`esp.localisations`). Liste vide = site sans commune.
+- `typ_site` = `PMFU` (« Projet MFU », ajouté en dur à `listes.typ_sites`) : pour un site « Autre site »
+  (`typ_site` 4) seulement. Validé, il crée un projet dans `sitcenca.projets_mfu` puis supprime le site, ou
+  le garde invalidé (`validite` = `actuel` = false, `ref_pmfu_id`) s'il est le lieu d'opérations de projets
+  autres. Refusé à l'envoi si le site a des actes, travaux, plans de gestion, géométrie… Le `motif` de la
+  correction appliquée donne le numéro du projet créé.
 - `milieu_principal` : non modifiable quand `nb_milieux > 1` (griser la cellule) ; ne peut pas être vidé.
 - `en_attente` : corrections déjà proposées (lots soumis, non décidées). Signaler la cellule
   (clé = `champ` + `cle`, la clé étant la valeur de la colonne `cle` de cette colonne dans la ligne).

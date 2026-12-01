@@ -135,7 +135,14 @@ const COLONNES = [
 
 // Passage en projet MFU : valeur ajoutée en dur à la liste typ_site. D'anciens projets de site ont été
 // saisis comme sites « Autre site » (typ_site 4) ; choisir « Projet MFU » crée, à la validation, un projet
-// dans sitcenca.projets_mfu et supprime le site, s'il n'a aucune donnée rattachée (passerEnProjetMfu).
+// dans sitcenca.projets_mfu (passerEnProjetMfu), puis :
+//   - site sans aucune donnée rattachée : le site et son espace sont supprimés ;
+//   - site lieu d'opérations de projets autres (opeautres, souvent l'historique d'animation foncière) :
+//     le site est gardé, invalidé (validite = actuel = false) et relié au projet par ref_pmfu_id, pour que
+//     ces opérations gardent leur lieu (opeautres.localisations pointe sur l'uuid_espace, sans clé étrangère) ;
+//   - autres données de site (actes, travaux, plans de gestion, géométrie…) : refusé, il reste un site.
+// Le trigger set_responsable de sitcenca.sites (qui refuse tout UPDATE d'un site sans géométrie) a été
+// désactivé le 2026-12-01 : sans cela, l'invalidation échouerait.
 const TYP_SITE_PMFU = { code: "PMFU", libelle: "Projet MFU" };
 const TYP_SITE_AUTRE = "4";
 const PMFU_STATUT_EN_COURS = 45; // sitcenca.libelles, liste 7 (statut des projets MFU)
@@ -307,7 +314,7 @@ async function preparerModification(db, m, listes) {
     if (memeValeur(c.type, nouvelle, base.valeur)) return { ignoree: "valeur identique à la base" };
     if (m.champ === "typ_site" && nouvelle === TYP_SITE_PMFU.code) {
         if (base.valeur !== TYP_SITE_AUTRE) return { erreur: "seul un site « Autre site » (typ_site 4) peut devenir un projet MFU" };
-        const motif = await blocagePassagePmfu(db, m.uuid_site);
+        const { motif } = await blocagePassagePmfu(db, m.uuid_site);
         if (motif) return { erreur: motif };
     }
 
@@ -421,21 +428,27 @@ async function appliquerCorrection(client, k, validateur) {
     }
 }
 
-// Raison pour laquelle un site ne peut pas devenir un projet MFU (null s'il le peut) : données rattachées
-// qui bloquent sa suppression (mêmes contrôles que DELETE /sites/delete/site) ou géométrie.
+// Données rattachées qui n'empêchent pas le passage en projet MFU, mais imposent de garder le site (invalidé)
+const DEPENDANCES_HISTORIQUE = ["opeautres.projets"];
+
+// Le site peut-il devenir un projet MFU ? { motif } s'il ne le peut pas (données rattachées qui bloquent
+// sa suppression, mêmes contrôles que DELETE /sites/delete/site, ou géométrie), sinon { garder, historique } :
+// garder = true quand le site porte des opérations de projets autres (il sera invalidé, pas supprimé).
 async function blocagePassagePmfu(db, uuidSite) {
-    const site = (await db.query("SELECT espace FROM sitcenca.sites WHERE uuid_site = $1", [uuidSite])).rows[0];
-    if (!site) return "site introuvable";
-    const blocages = (await getSiteDeleteDependances(db, uuidSite, site.espace)).map((d) => `${d.nombre} ${d.libelle}`);
+    const site = (await db.query("SELECT espace, ref_pmfu_id FROM sitcenca.sites WHERE uuid_site = $1", [uuidSite])).rows[0];
+    if (!site) return { motif: "site introuvable" };
+    if (site.ref_pmfu_id) return { motif: `site déjà relié au projet MFU n° ${site.ref_pmfu_id}` };
+    const dependances = await getSiteDeleteDependances(db, uuidSite, site.espace);
+    const historique = dependances.filter((d) => DEPENDANCES_HISTORIQUE.includes(d.table));
+    const blocages = dependances.filter((d) => !DEPENDANCES_HISTORIQUE.includes(d.table)).map((d) => `${d.nombre} ${d.libelle}`);
     const geom = (await db.query("SELECT count(*)::int AS n FROM esp.geometries WHERE espace = $1", [site.espace])).rows[0].n;
     if (geom) blocages.push(`${geom} géométrie${geom > 1 ? "s" : ""}`);
-    return blocages.length
-        ? `le site a des données rattachées (${blocages.join(", ")}) : il ne peut pas devenir un projet MFU`
-        : null;
+    if (blocages.length) return { motif: `le site a des données rattachées (${blocages.join(", ")}) : il ne peut pas devenir un projet MFU` };
+    return { garder: historique.length > 0, historique: historique.map((d) => `${d.nombre} ${d.libelle}`).join(", ") };
 }
 
-// Crée le projet MFU à partir du site puis supprime le site et son espace (dans le point de sauvegarde de
-// appliquerCorrection). Projet : nom, responsable, département et communes du site, créateur = auteur de
+// Crée le projet MFU à partir du site, puis supprime le site et son espace, ou l'invalide s'il porte des
+// opérations de projets autres (dans le point de sauvegarde de appliquerCorrection). Projet : nom, responsable, département et communes du site, créateur = auteur de
 // la proposition, statut « En cours », date de création = celle du site. Renvoie { statut, motif }.
 async function passerEnProjetMfu(client, k, validateur) {
     const site = (await client.query(
@@ -454,7 +467,7 @@ async function passerEnProjetMfu(client, k, validateur) {
     if (site.typ_site !== k.valeur_avant)
         return { statut: "conflit", motif: `type de site modifié depuis la proposition (actuel : ${site.typ_site ?? "vide"})` };
     const blocage = await blocagePassagePmfu(client, site.uuid_site);
-    if (blocage) return { statut: "echec", motif: blocage };
+    if (blocage.motif) return { statut: "echec", motif: blocage.motif };
 
     const auteur = (await client.query("SELECT auteur FROM gestint.corrections_lots WHERE uuid_lot = $1", [k.lot])).rows[0]?.auteur;
     // Même numérotation que l'application (MAX + 1 : la séquence projets_mfu_pmfu_id_seq est en retard)
@@ -466,10 +479,22 @@ async function passerEnProjetMfu(client, k, validateur) {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9::date, current_date), current_date)`,
         [pmfuId, site.nom || site.code || "Projet sans nom", site.responsable, auteur, site.dep,
             site.insee, site.communes, PMFU_STATUT_EN_COURS, site.date_crea]);
-    await supprimerSiteEtEspace(client, site.uuid_site, site.espace);
     await journaliser(client, validateur, "sitcenca.projets_mfu", String(pmfuId), "INSERT");
+    const nomSite = site.code || site.nom;
+    if (blocage.garder) {
+        await client.query(
+            "UPDATE sitcenca.sites SET validite = false, actuel = false, ref_pmfu_id = $2 WHERE uuid_site = $1",
+            [site.uuid_site, pmfuId]);
+        await journaliser(client, validateur, "sitcenca.sites", site.uuid_site, "UPDATE");
+        return {
+            statut: "appliquee",
+            motif: `projet MFU n° ${pmfuId} créé ; site ${nomSite} gardé, invalidé et relié au projet `
+                + `(lieu de ${blocage.historique})`,
+        };
+    }
+    await supprimerSiteEtEspace(client, site.uuid_site, site.espace);
     await journaliser(client, validateur, "sitcenca.sites", site.uuid_site, "DELETE");
-    return { statut: "appliquee", motif: `projet MFU n° ${pmfuId} créé ; site ${site.code || site.nom} supprimé` };
+    return { statut: "appliquee", motif: `projet MFU n° ${pmfuId} créé ; site ${nomSite} supprimé` };
 }
 
 // Salarié connecté et ses droits sur les corrections
