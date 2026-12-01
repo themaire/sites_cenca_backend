@@ -47,6 +47,7 @@ There is no test runner configured. Manual testing is done via `test_backend.sh`
 | `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_NUM_CTX`, `OLLAMA_THINK`, `OLLAMA_TIMEOUT_MS` | Chatbot LLM: LAN Ollama servers in preference order (comma-separated, optional per-server model and GPU layers as `url|model|num_gpu`, e.g. the dev laptop `|gemma4:12b|15`), default model tag, context size, thinking on/off (default off), max time per question, queue + prompt reading + generation (default 15 min, then aborted and the Ollama server freed; undici agent, Node fetch would abort at 300 s) |
 | `CHAT_QUESTIONS_MAX` | Chatbot: questions per conversation (default 10), then `413` → front opens a new conversation |
 | `CHAT_SIMULTANES_MAX` | Chatbot: questions at once per Ollama server (default 1); when every server is full, `POST /chat` answers `503 sonneur_occupe` and `GET /chat/etat` reports `occupe: true` (in-process counter: per backend process) |
+| `CORRECTIONS_GROUPES_VALIDATEURS` | `admin.groupes` ids allowed to validate mass corrections (default `3,4,5`) |
 | `MCP_URL`, `MCP_API_TOKEN` | Chatbot access to the `mcp/` server (same token as `mcp/.env`) |
 
 ## Architecture
@@ -76,6 +77,7 @@ There is no test runner configured. Manual testing is done via `test_backend.sh`
 | `/picts` | `routes/pictureRoute.js` | Image upload/resize/serve |
 | `/docs` | `routes/docsRoutes.js` | Markdown docs served as HTML |
 | `/menu` | `routes/menuRoutes.js` | Header menu (`gestint.m_menu_header`): `/menu/arbre` (public) and `/menu/arbre/admin` (JWT, adds « Paramètres ») return the whole tree (`enfants[]`) in one query, cached 10 min in memory + ETag; legacy per-level `/parent=:id` routes kept until the front switches (`documentation/instructions_front_menu.md`) |
+| `/corrections` | `routes/correctionsRoutes.js` | Mass corrections (web version of the « Extraction base » Excel export, sites × MFU acts): flat table, colleagues propose corrections in batches (`gestint.corrections_lots` / `gestint.corrections`, kept for traceability), a manager (groups `CORRECTIONS_GROUPES_VALIDATEURS`, default 3,4,5) validates; validated values are written with an optimistic lock (conflict if the DB changed since the proposal). JWT on every route. Logic in `fonctions/correctionsMasse.js`; DDL and front contract in `documentation/corrections_masse/` |
 | `/chat` | `routes/chatRoutes.js` | Chatbot (JWT): local LLM via Ollama + whitelisted MCP business tools, SSE stream |
 | `/files` | static | Static file serving from `FILES_DIR_ENV` |
 | `/metrics` | express-prom-bundle | Prometheus metrics |
