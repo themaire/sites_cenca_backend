@@ -222,7 +222,7 @@ const menuRoutes = require('./routes/menuRoutes');
 const siteRoutesGet = require('./routes/sites/getSitesRoutes.js');
 const pgestionRoutesGet = require('./routes/sites/getPgestionRoutes.js');
 const mfuRoutesGet = require('./routes/sites/getMfuRoutes.js');
-const travauxRoutesGet = require('./routes/sites/getTravauxRoutes.js');
+const actionsRoutesGet = require('./routes/sites/getActionsRoutes.js');
 const listesRoutesGet = require('./routes/sites/getListesRoutes.js');
 const docsLiesRoutesGet = require('./routes/sites/getDocsLiesRoutes.js');
 const siteRoutesPut = require('./routes/sites/putSitesRoutes.js');
@@ -256,6 +256,9 @@ const annuaireRoutesPut = require('./routes/annuaire/putAnnuaireRoutes.js');
 const annuaireRoutesDelete = require('./routes/annuaire/deleteAnnuaireRoutes.js');
 
 const chatRoutes = require('./routes/chatRoutes.js');
+
+// Corrections en masse : tableau sites × actes, propositions validées par un cadre (gestint.corrections*)
+const correctionsRoutes = require('./routes/correctionsRoutes.js');
 
 // Configuration HTTPS (seulement en production)
 let httpsOptions = null;
@@ -300,7 +303,7 @@ async function run() {
     app.use('/sites', siteRoutesGet);
     app.use('/sites', pgestionRoutesGet);
     app.use('/sites', mfuRoutesGet);
-    app.use('/sites', travauxRoutesGet);
+    app.use('/sites', actionsRoutesGet);
     app.use('/sites', listesRoutesGet);
     app.use('/sites', docsLiesRoutesGet);
     app.use('/sites', siteRoutesPut);
@@ -317,6 +320,7 @@ async function run() {
     app.use('/annuaire', annuaireRoutesPut);
     app.use('/annuaire', annuaireRoutesDelete);
 
+    app.use('/corrections', correctionsRoutes); // JWT sur toutes les routes
     app.use('/chat', chatRoutes); // Chatbot métier : Ollama + requêtes du serveur MCP (lecture seule)
 
     app.use('/process', processRoutes);
