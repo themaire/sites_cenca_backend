@@ -11,7 +11,7 @@ const router = express.Router();
 const pool = require("../dbPool/poolConnect.js");
 const { authenticateToken } = require("../fonctions/fonctionsAuth.js");
 const {
-    SQL_TABLEAU, CHAMPS, COLONNES, lireListes, lireValeurBase, memeValeur, preparerModifications,
+    SQL_TABLEAU, CHAMPS, COLONNES, estPassagePmfu, lireListes, lireValeurBase, memeValeur, preparerModifications,
     enregistrerCorrections, appliquerCorrection, droitsSalarie, libelleValeur, nomsCommunes, vide,
 } = require("../fonctions/correctionsMasse.js");
 
@@ -296,6 +296,9 @@ router.post("/lots/:uuid/decisions", async (req, res) => {
             return refuser(res, "Aucune décision.", ["decisions : tableau non vide, ou tout : « valider » | « refuser »"]);
         }
 
+        // Passages en projet MFU en dernier : ils suppriment le site, dont les autres corrections du lot
+        // (nom, communes…) sont ainsi écrites avant et reprises dans le projet
+        decisions.sort((a, b) => estPassagePmfu(parId.get(a.id_correction)) - estPassagePmfu(parId.get(b.id_correction)));
         const bilan = { appliquee: 0, refusee: 0, conflit: 0, echec: 0 };
         await enTransaction(async (client) => {
             for (const d of decisions) {
