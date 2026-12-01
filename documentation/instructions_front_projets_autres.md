@@ -20,7 +20,7 @@ Projet (opeautres.projets)
  └─ Opérations (opeautres.operations) : une ligne par action réalisée
      ├─ action        : une action de l'arbre ope.actions (ex. 9 Sensibilisation > 46 Sorties et animations > 167 Animations grand public)
      ├─ date_deb, date_fin, detail (2000 car. maxi), typ_interv (mode d'intervention : régie, bénévoles, prestataire…), com_interv
-     ├─ localisations[] : sites CENCA, autres espaces (N2000, RN…), territoires, communes (presque toujours renseigné)
+     ├─ localisations[] : sites CENCA, autres espaces (N2000, RN…), territoires, communes, projets MFU (presque toujours renseigné)
      ├─ cibles[]        : public visé (Grand public, Scolaire…) OU compartiment écologique (Habitats, Odonates…), + détail libre
      ├─ indicateurs[]   : indicateur chiffré, ex. « Nb personnes = 12 », « Nb passages = 1 »
      └─ intervenants[]  : contact de l'annuaire + rôle (Maître d'ouvrage, Maître d'œuvre, Bénévole)
@@ -90,6 +90,15 @@ Valeurs de `cat` : `SITE CENCA`, `AUTRE CENCA`, `N2000`, `RN`, `AP`, `ZIE`, `PN`
 **`GET selectors`** : `{ annees: [2026, 2025…], responsables: [{ cd_type, libelle }], typ_projets: [...], statuts: [...] }` pour la barre de recherche (le type NR, « Non renseigné », y figure pour retrouver les anciens projets saisis sans type).
 
 **`GET projets?annee=2026&typ_projet=SEN&responsable=VGS&statut=Terminé&texte=armoise&uuid_site=…&cd_localisation=…&limite=500`** : tous les paramètres sont facultatifs. `texte` cherche dans le nom du projet et le détail des opérations, sans accents. `uuid_site` sert pour l'onglet « autres actions » de la fiche site : il accepte l'`uuid_site` **ou** l'`uuid_espace` du site (c'est l'`uuid_espace` qui est stocké comme localisation des opérations). Le tri se fait par année puis par date de création, en ordre décroissant ; limite par défaut 500, maximum 2000.
+
+**Projets MFU comme lieux** (depuis le 2026-12-01) : la vue des lieux contient la catégorie `PROJET MFU`
+(`cd_localisation` = `PMFU_<pmfu_id>`, `code` = `pmfu_id`, `libelle` = nom du projet). Une opération peut donc
+être localisée sur un projet MFU, par exemple une réunion avec un élu local sur un projet d'acquisition.
+`GET localisants?cat=PROJET%20MFU` les liste. `GET projets?pmfu_id=12` renvoie les projets liés au projet MFU 12 :
+opérations localisées sur `PMFU_12`, ou sur l'espace d'un site relié au projet par `ref_pmfu_id` (ancien
+« Autre site » passé en projet MFU par les corrections en masse, dont l'historique reste sur son espace).
+Sur la fiche d'un projet MFU : un bloc « Actions liées » alimenté par `GET projets?pmfu_id=<id>`, et un bouton
+« Nouveau projet » qui pré-remplit la localisation `PMFU_<id>` de la première opération.
 
 ```json
 [{ "uuid_proj": "…", "code": "SENVGS15/10/2026", "nom": "Animation nature - Retour d'expérience", "annee": 2026,
