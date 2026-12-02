@@ -61,11 +61,12 @@ Erreurs : `{ success: false, message, erreurs? }` ; `401` (token absent ou `code
     { "nom": "code", "type": "texte", "modifiable": true, "cle": "uuid_site" },
     { "nom": "typ_site", "type": "texte", "modifiable": true, "cle": "uuid_site", "liste": "typ_sites", "colonne_libelle": "typ_site_libelle" },
     { "nom": "insee", "type": "insee", "modifiable": true, "cle": "espace", "colonne_libelle": "communes" },
-    { "nom": "surface_acte", "type": "num", "modifiable": false }
+    { "nom": "surface_acte", "type": "num", "modifiable": false, "explication": "Calculée : somme des surfaces des parcelles…" }
   ],
   "listes": {
     "typ_sites": [{ "code": "1", "libelle": "Site géré" }],
-    "typ_mfu": [], "typ_geologies": [], "typ_milieuxnat": [], "bassins_agences": []
+    "typ_mfu": [], "typ_geologies": [], "typ_milieuxnat": [], "bassins_agences": [],
+    "salaries": [{ "code": "RL", "libelle": "Prénom Nom" }], "typ_proprietaires": []
   },
   "lignes": [
     { "uuid_site": "…", "espace": "…", "uuid_acte": "…", "code": "08001", "typ_site": "1",
@@ -82,8 +83,9 @@ Règles d'affichage et d'édition :
 
 - **Construire les colonnes à partir de `colonnes`** (ordre, type, modifiable) plutôt que de les coder en dur.
   Les colonnes `colonne_libelle` (`typ_site_libelle`, `milieu_principal_libelle`, `geologie_libelle`,
-  `type_acte`, `communes`) sont dans `lignes` mais pas dans `colonnes` : afficher le libellé à côté du code
-  ou à sa place.
+  `responsable_libelle`, `type_acte`, `type_proprietaire_libelle`, `communes`) sont dans `lignes` mais pas
+  dans `colonnes` : afficher le libellé à côté du code ou à sa place. `explication` (toutes les colonnes) :
+  texte d'info-bulle, à utiliser quand le front n'a pas le sien.
 - **Clés** : `uuid_site`, `espace`, `uuid_acte` de chaque ligne ne s'affichent pas et ne se modifient pas ;
   elles servent à envoyer les corrections. `uuid_acte` est `null` sur la ligne d'un site sans acte : les
   colonnes d'acte y sont alors non modifiables.
@@ -108,6 +110,15 @@ Règles d'affichage et d'édition :
   (« le site sera supprimé ou invalidé à la validation »).
 - **`milieu_principal`** : non modifiable si `nb_milieux > 1` (griser, info-bulle « plusieurs milieux :
   modifier depuis la fiche du site ») ; ne peut pas être vidé.
+- **`responsable`** : liste `salaries` (salariés actifs). Un ancien salarié encore responsable d'un site
+  garde son nom dans `responsable_libelle` mais n'est pas dans la liste.
+- **`type_proprietaire`** (clé `uuid_acte`) : le type est porté par chaque parcelle de l'acte ; la valeur
+  choisie est écrite sur **toutes** ses parcelles. Non modifiable si `nb_types_proprietaire` ≠ 1 (0 : acte
+  sans parcelle ; > 1 : parcelles de types différents, `type_proprietaire` est alors `null` et
+  `type_proprietaire_libelle` liste les types) : griser la cellule. Ne peut pas être vidé.
+- **Calculés, non modifiables** : `departement` (2 premiers caractères du code du site, sinon commune :
+  suit le code ou les communes au rechargement), `fin_site` / `alerte_fin` (fin la plus tardive des actes
+  actuels et valides du site principal), `surface_acte`.
 - **`insee`** (communes du site, relation 1-n) : sélecteur **multiple** de communes. Réutiliser ce que la
   fiche site utilise déjà pour rattacher une commune (API `/api-geo`). On envoie la **liste complète**
   voulue, pas un ajout ou un retrait : `["51449", "51571"]` (ou `"51449|51571"`). Liste vide = aucune commune.
@@ -119,9 +130,9 @@ Règles d'affichage et d'édition :
 - Garder pour chaque cellule modifiée la **valeur chargée** (`valeur_lue`) et surligner les cellules
   modifiées, avec un moyen d'annuler une modification avant envoi.
 
-Champs modifiables : `code`, `validite_site`, `actuel_site`, `prem_ctr`, `typ_site` (site) ;
+Champs modifiables : `code`, `validite_site`, `actuel_site`, `prem_ctr`, `typ_site`, `responsable` (site) ;
 `nom`, `bassin_agence`, `code_geologique`, `surface_totale`, `milieu_principal`, `insee` (espace) ;
-`debut`, `fin_acte`, `code_type_acte`, `validite_acte`, `acte_actuel` (acte).
+`debut`, `fin_acte`, `code_type_acte`, `validite_acte`, `acte_actuel`, `type_proprietaire` (acte).
 
 ### Envoyer des corrections
 

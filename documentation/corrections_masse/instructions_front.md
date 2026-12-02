@@ -27,7 +27,7 @@ Toutes les routes sont sous `/corrections` et exigent `Authorization: Bearer <jw
     { "nom": "typ_site", "type": "texte", "modifiable": true, "cle": "uuid_site", "liste": "typ_sites", "colonne_libelle": "typ_site_libelle" },
     { "nom": "communes", "type": "texte", "modifiable": false }
   ],
-  "listes": { "typ_sites": [{ "code": "1", "libelle": "Site géré" }], "typ_mfu": [], "typ_geologies": [], "typ_milieuxnat": [], "bassins_agences": [] },
+  "listes": { "typ_sites": [{ "code": "1", "libelle": "Site géré" }], "typ_mfu": [], "typ_geologies": [], "typ_milieuxnat": [], "bassins_agences": [], "salaries": [], "typ_proprietaires": [] },
   "lignes": [{ "uuid_site": "…", "espace": "…", "uuid_acte": "…", "code": "08001", "typ_site": "1", "typ_site_libelle": "Site géré", "…": "…" }],
   "en_attente": [{ "id_correction": 12, "champ": "nom", "cle": "<uuid_espace>", "uuid_site": "…", "valeur_nouvelle": "…", "lot": "…", "auteur": "RL" }]
 }
@@ -51,12 +51,18 @@ Toutes les routes sont sous `/corrections` et exigent `Authorization: Bearer <jw
   autres. Refusé à l'envoi si le site a des actes, travaux, plans de gestion, géométrie… Le `motif` de la
   correction appliquée donne le numéro du projet créé.
 - `milieu_principal` : non modifiable quand `nb_milieux > 1` (griser la cellule) ; ne peut pas être vidé.
+- `responsable` : liste `salaries` (salariés actifs), libellé dans `responsable_libelle`.
+- `type_proprietaire` (clé `uuid_acte`) : écrit sur toutes les parcelles de l'acte ; non modifiable si
+  `nb_types_proprietaire` ≠ 1 (acte sans parcelle, ou parcelles de types différents) ; ne peut pas être vidé.
+- Calculés : `departement` (code du site, sinon commune), `fin_site` / `alerte_fin` (fin la plus tardive des
+  actes actuels et valides du site principal), `surface_acte`.
+- `explication` (dans `colonnes`) : texte d'info-bulle de la colonne.
 - `en_attente` : corrections déjà proposées (lots soumis, non décidées). Signaler la cellule
   (clé = `champ` + `cle`, la clé étant la valeur de la colonne `cle` de cette colonne dans la ligne).
 
-Champs modifiables : `code`, `validite_site`, `actuel_site`, `prem_ctr`, `typ_site` (site) ;
+Champs modifiables : `code`, `validite_site`, `actuel_site`, `prem_ctr`, `typ_site`, `responsable` (site) ;
 `nom`, `bassin_agence`, `code_geologique`, `surface_totale`, `milieu_principal`, `insee` (espace) ;
-`debut`, `fin_acte`, `code_type_acte`, `validite_acte`, `acte_actuel` (acte).
+`debut`, `fin_acte`, `code_type_acte`, `validite_acte`, `acte_actuel`, `type_proprietaire` (acte).
 
 ## 2. Proposer des corrections
 

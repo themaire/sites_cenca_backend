@@ -187,7 +187,7 @@ router.post("/lots", async (req, res) => {
         const uuidLot = await enTransaction(async (client) => {
             const r = await client.query(
                 `INSERT INTO gestint.corrections_lots (auteur, commentaire, statut, date_soumission)
-                 VALUES ($1, $2, $3, CASE WHEN $3 = 'soumis' THEN now() END) RETURNING uuid_lot`,
+                 VALUES ($1, $2, $3::text, CASE WHEN $3::text = 'soumis' THEN now() END) RETURNING uuid_lot`,
                 [req.droits.cd_salarie, vide(corps.commentaire) ? null : String(corps.commentaire).trim(),
                     corps.soumettre ? "soumis" : "brouillon"]);
             await enregistrerCorrections(client, r.rows[0].uuid_lot, corrections);
