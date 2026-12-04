@@ -7,6 +7,7 @@
 // Tables : documentation/corrections_masse/tables_corrections.sql
 
 const { journaliser } = require("./projetsAutres.js");
+const { getSiteDeleteDependances, supprimerSiteEtEspace } = require("./suppressionSite.js");
 
 // Groupes (admin.groupes) autorisés à valider : 3 Responsables, 4 responsables +, 5 Administrateurs.
 // Le groupe 1 (Consultation) ne peut rien proposer.
@@ -35,6 +36,7 @@ SELECT
     com.insee,
     e.bassin_agence,
     s.responsable,
+    nullif(concat_ws(' ', sal.prenom, sal.nom), '')               AS responsable_libelle,
     e.nom,
     e.typ_geologie                                                AS code_geologique,
     tg.libelle                                                    AS geologie_libelle,
@@ -45,10 +47,9 @@ SELECT
     to_char(a.fin, 'YYYY-MM-DD')                                  AS fin_acte,
     a.typ_mfu                                                     AS code_type_acte,
     tm.libelle                                                    AS type_acte,
-    (SELECT string_agg(DISTINCT tp.libelle, ' / ')
-       FROM sitcenca.parcelles_mfu p
-       JOIN sitcenca.typ_proprietaires tp ON tp.cd_type = p.typ_proprietaire
-      WHERE p.acte_mfu = a.uuid_acte)                             AS type_proprietaire,
+    prop.code                                                     AS type_proprietaire,
+    prop.libelle                                                  AS type_proprietaire_libelle,
+    coalesce(prop.nb_types, 0)::int                               AS nb_types_proprietaire,
     a.validite                                                    AS validite_acte,
     a.actuel                                                      AS acte_actuel,
     CASE WHEN a.site = s.uuid_site THEN
@@ -60,7 +61,8 @@ SELECT
 FROM sitcenca.sites s
 LEFT JOIN sitcenca.listesitescenca l ON l.uuid_site = s.uuid_site
 LEFT JOIN sitcenca.typ_sites ts      ON ts.cd_type = s.typ_site
-LEFT JOIN esp.espaces e              ON e.uuid_espace = s.espace
+LEFT JOIN admin.salaries sal         ON sal.cd_salarie = s.responsable
+LEFT JOIN esp.espaces e             ON e.uuid_espace = s.espace
 LEFT JOIN esp.typ_geologies tg       ON tg.cd_type = e.typ_geologie
 LEFT JOIN LATERAL (
     SELECT (array_agg(m.typ_milieu ORDER BY coalesce(m.pourcentage, 0) DESC, upper(t.libelle)))[1] AS code,
@@ -80,6 +82,15 @@ LEFT JOIN sitcenca.actes_mfu a       ON a.site = s.uuid_site
                                                  WHERE mm.ref_uuid_acte = a.uuid_acte
                                                    AND mm.ref_uuid_site = s.uuid_site)
 LEFT JOIN sitcenca.typ_mfu tm        ON tm.cd_type = a.typ_mfu
+-- Type de propriétaire : porté par chaque parcelle de l'acte. Code seulement si toutes les parcelles ont
+-- le même (une parcelle sans type compte comme un type à part) ; libellés de tous les types sinon.
+LEFT JOIN LATERAL (
+    SELECT CASE WHEN count(DISTINCT coalesce(p.typ_proprietaire, '')) = 1 THEN min(p.typ_proprietaire) END AS code,
+           string_agg(DISTINCT tp.libelle, ' / ') AS libelle,
+           count(DISTINCT coalesce(p.typ_proprietaire, '')) AS nb_types
+      FROM sitcenca.parcelles_mfu p
+      LEFT JOIN sitcenca.typ_proprietaires tp ON tp.cd_type = p.typ_proprietaire
+     WHERE p.acte_mfu = a.uuid_acte) prop ON true
 WHERE ($1::text IS NULL OR s.responsable = $1)
   AND ($2::text IS NULL OR coalesce(nullif(left(s.code, 2), ''), left(com.insee, 2)) = $2)
   AND ($3::text IS NULL OR s.uuid_site = $3)
@@ -93,6 +104,8 @@ const CHAMPS = {
     actuel_site:      { table: "sitcenca.sites", pk: "uuid_site", cleLigne: "uuid_site", colonne: "actuel", type: "bool" },
     prem_ctr:         { table: "sitcenca.sites", pk: "uuid_site", cleLigne: "uuid_site", colonne: "prem_ctr", type: "int" },
     typ_site:         { table: "sitcenca.sites", pk: "uuid_site", cleLigne: "uuid_site", colonne: "typ_site", type: "texte", liste: "typ_sites" },
+    // Modifiable depuis la désactivation du trigger set_responsable (2026-12-01), qui ne le calculait pas
+    responsable:      { table: "sitcenca.sites", pk: "uuid_site", cleLigne: "uuid_site", colonne: "responsable", type: "texte", liste: "salaries" },
     nom:              { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "nom", type: "texte" },
     bassin_agence:    { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "bassin_agence", type: "texte", liste: "bassins_agences" },
     code_geologique:  { table: "esp.espaces", pk: "uuid_espace", cleLigne: "espace", colonne: "typ_geologie", type: "texte", liste: "typ_geologies" },
@@ -105,24 +118,59 @@ const CHAMPS = {
     code_type_acte:   { table: "sitcenca.actes_mfu", pk: "uuid_acte", cleLigne: "uuid_acte", colonne: "typ_mfu", type: "texte", liste: "typ_mfu" },
     validite_acte:    { table: "sitcenca.actes_mfu", pk: "uuid_acte", cleLigne: "uuid_acte", colonne: "validite", type: "bool" },
     acte_actuel:      { table: "sitcenca.actes_mfu", pk: "uuid_acte", cleLigne: "uuid_acte", colonne: "actuel", type: "bool" },
+    // Type de propriétaire : écrit sur toutes les parcelles de l'acte ; refusé si l'acte n'a pas de parcelle
+    // ou si ses parcelles ont des types différents (nb_types_proprietaire ≠ 1 : modifier parcelle par parcelle)
+    type_proprietaire: { table: "sitcenca.parcelles_mfu", pk: "acte_mfu", cleLigne: "uuid_acte", colonne: "typ_proprietaire", type: "texte", liste: "typ_proprietaires", obligatoire: true },
     // Milieu principal : remplacé si l'espace a un seul milieu, créé s'il n'en a aucun ; refusé au-delà
     // (répartition des pourcentages : passer par la fiche du site)
     milieu_principal: { table: "esp.milieux_naturels", pk: "espace", cleLigne: "espace", colonne: "typ_milieu", type: "texte", liste: "typ_milieuxnat", obligatoire: true },
 };
 const TABLE_MILIEU = "esp.milieux_naturels";
 const TABLE_COMMUNES = "esp.localisations";
+const TABLE_PARCELLES = "sitcenca.parcelles_mfu";
 // Date de modification renseignée à l'écriture
 const DATE_MODIF = { "sitcenca.actes_mfu": "date_modif" };
 const TYPES_SQL = { texte: "varchar", int: "integer", num: "numeric", bool: "boolean", date: "date" };
+
+// Infobulles des colonnes (champ explication de COLONNES)
+const EXPLICATIONS = {
+    code: "Code du site (2 premiers caractères = département).",
+    validite_site: "Site valide : un site invalide n'apparaît plus dans les listes de l'application.",
+    actuel_site: "Site actuellement géré (sinon : obsolète).",
+    departement: "Calculé : 2 premiers caractères du code du site, sinon département de la première commune. Non modifiable : corriger le code ou les communes.",
+    prem_ctr: "Année du premier contrat.",
+    typ_site: "Type de site. « Projet MFU » transforme un « Autre site » en projet de maîtrise foncière à la validation.",
+    milieu_principal: "Milieu au plus fort pourcentage. Modifiable seulement si le site a un seul milieu (ou aucun) : sinon, depuis la fiche du site.",
+    nb_milieux: "Nombre de milieux naturels du site.",
+    insee: "Communes du site (liste complète : les communes retirées sont supprimées à la validation).",
+    bassin_agence: "Bassin de l'agence de l'eau.",
+    responsable: "Salarié responsable du site (salariés actifs).",
+    nom: "Nom du site.",
+    code_geologique: "Type de géologie.",
+    surface_totale: "Surface du site (ha).",
+    fin_site: "Calculée : fin la plus tardive des actes actuels et valides portés par le site (pas ceux rattachés via un acte multi-sites), avec la mention de tacite reconduction. Non modifiable : corriger les fins d'actes.",
+    alerte_fin: "Calculée : 1 si la fin de site est dépassée sans tacite reconduction.",
+    debut: "Début de l'acte.",
+    fin_acte: "Fin de l'acte.",
+    code_type_acte: "Type d'acte de maîtrise foncière ou d'usage. Un acte multi-sites apparaît sur la ligne de chaque site : le modifier une seule fois.",
+    type_proprietaire: "Type de propriétaire des parcelles de l'acte, appliqué à toutes ses parcelles. Non modifiable si l'acte n'a pas de parcelle ou si ses parcelles ont des types différents (depuis la fiche de l'acte).",
+    nb_types_proprietaire: "Nombre de types de propriétaire différents parmi les parcelles de l'acte (une parcelle sans type compte pour un).",
+    validite_acte: "Acte valide.",
+    acte_actuel: "Acte en cours.",
+    surface_acte: "Calculée : somme des surfaces des parcelles de l'acte (sur la ligne du site principal seulement).",
+    lien_acte: "principal = site porteur de l'acte ; secondaire = site rattaché par un acte multi-sites.",
+};
 
 // Description des colonnes pour le front (ordre d'affichage). libelle : colonne qui porte le libellé du code.
 const COLONNES = [
     ["code", "texte"], ["validite_site", "bool"], ["actuel_site", "bool"], ["departement", "texte"],
     ["prem_ctr", "int"], ["typ_site", "texte", "typ_site_libelle"], ["milieu_principal", "texte", "milieu_principal_libelle"],
-    ["nb_milieux", "int"], ["insee", "insee", "communes"], ["bassin_agence", "texte"], ["responsable", "texte"],
+    ["nb_milieux", "int"], ["insee", "insee", "communes"], ["bassin_agence", "texte"],
+    ["responsable", "texte", "responsable_libelle"],
     ["nom", "texte"], ["code_geologique", "texte", "geologie_libelle"], ["surface_totale", "num"],
     ["fin_site", "texte"], ["alerte_fin", "int"], ["debut", "date"], ["fin_acte", "date"],
-    ["code_type_acte", "texte", "type_acte"], ["type_proprietaire", "texte"], ["validite_acte", "bool"],
+    ["code_type_acte", "texte", "type_acte"], ["type_proprietaire", "texte", "type_proprietaire_libelle"],
+    ["nb_types_proprietaire", "int"], ["validite_acte", "bool"],
     ["acte_actuel", "bool"], ["surface_acte", "num"], ["lien_acte", "texte"],
 ].map(([nom, type, libelle]) => ({
     nom, type,
@@ -130,7 +178,23 @@ const COLONNES = [
     ...(CHAMPS[nom]?.cleLigne && { cle: CHAMPS[nom].cleLigne }),
     ...(CHAMPS[nom]?.liste && { liste: CHAMPS[nom].liste }),
     ...(libelle && { colonne_libelle: libelle }),
+    ...(EXPLICATIONS[nom] && { explication: EXPLICATIONS[nom] }),
 }));
+
+// Passage en projet MFU : valeur ajoutée en dur à la liste typ_site. D'anciens projets de site ont été
+// saisis comme sites « Autre site » (typ_site 4) ; choisir « Projet MFU » crée, à la validation, un projet
+// dans sitcenca.projets_mfu (passerEnProjetMfu), puis :
+//   - site sans aucune donnée rattachée : le site et son espace sont supprimés ;
+//   - site lieu d'opérations de projets autres (opeautres, souvent l'historique d'animation foncière) :
+//     le site est gardé, invalidé (validite = actuel = false) et relié au projet par ref_pmfu_id, pour que
+//     ces opérations gardent leur lieu (opeautres.localisations pointe sur l'uuid_espace, sans clé étrangère) ;
+//   - autres données de site (actes, travaux, plans de gestion, géométrie…) : refusé, il reste un site.
+// Le trigger set_responsable de sitcenca.sites (qui refuse tout UPDATE d'un site sans géométrie) a été
+// désactivé le 2026-12-01 : sans cela, l'invalidation échouerait.
+const TYP_SITE_PMFU = { code: "PMFU", libelle: "Projet MFU" };
+const TYP_SITE_AUTRE = "4";
+const PMFU_STATUT_EN_COURS = 45; // sitcenca.libelles, liste 7 (statut des projets MFU)
+const estPassagePmfu = (k) => k.champ === "typ_site" && k.valeur_nouvelle === TYP_SITE_PMFU.code;
 
 // Listes de valeurs des champs à code (listes déroulantes du front)
 const LISTES = {
@@ -139,11 +203,15 @@ const LISTES = {
     typ_geologies: "SELECT cd_type AS code, libelle FROM esp.typ_geologies ORDER BY cd_type",
     typ_milieuxnat: "SELECT cd_type AS code, upper(libelle) AS libelle FROM esp.typ_milieuxnat ORDER BY upper(libelle)",
     bassins_agences: "SELECT cd_bassin AS code, libelle FROM terr.bassins_agences ORDER BY cd_bassin",
+    salaries: `SELECT cd_salarie AS code, concat_ws(' ', prenom, nom) AS libelle FROM admin.salaries
+                WHERE statut IS TRUE ORDER BY nom, prenom`,
+    typ_proprietaires: "SELECT cd_type AS code, libelle FROM sitcenca.typ_proprietaires ORDER BY cd_type",
 };
 
 async function lireListes(db) {
     const listes = {};
     for (const [nom, sql] of Object.entries(LISTES)) listes[nom] = (await db.query(sql)).rows;
+    listes.typ_sites.push({ ...TYP_SITE_PMFU });
     return listes;
 }
 
@@ -205,7 +273,7 @@ function memeValeur(type, a, b) {
 }
 
 function controleMetier(nomChamp, valeur) {
-    if (valeur === null) return CHAMPS[nomChamp].obligatoire ? "valeur obligatoire (un milieu ne peut pas être vidé ici)" : null;
+    if (valeur === null) return CHAMPS[nomChamp].obligatoire ? "valeur obligatoire (ce champ ne peut pas être vidé ici)" : null;
     if (nomChamp === "prem_ctr" && (Number(valeur) < 1900 || Number(valeur) > new Date().getFullYear() + 1))
         return "année de premier contrat invraisemblable";
     if (nomChamp === "surface_totale" && Number(valeur) < 0) return "surface négative";
@@ -232,6 +300,16 @@ async function lireValeurBase(db, nomChamp, cle) {
         const r = await db.query(
             `SELECT EXISTS (SELECT 1 FROM esp.espaces WHERE uuid_espace = $1) AS existe,
                     (SELECT string_agg(commune, '|' ORDER BY commune) FROM esp.localisations WHERE espace = $1) AS valeur`, [cle]);
+        return r.rows[0];
+    }
+    if (c.table === TABLE_PARCELLES) {
+        // valeur : type commun à toutes les parcelles de l'acte, null s'il n'y en a pas de commun
+        const r = await db.query(
+            `SELECT EXISTS (SELECT 1 FROM sitcenca.actes_mfu WHERE uuid_acte = $1::varchar) AS existe,
+                    count(*)::int AS nb_parcelles,
+                    count(DISTINCT coalesce(typ_proprietaire, ''))::int AS nb_types,
+                    CASE WHEN count(DISTINCT coalesce(typ_proprietaire, '')) = 1 THEN min(typ_proprietaire) END AS valeur
+               FROM sitcenca.parcelles_mfu WHERE acte_mfu = $1::varchar`, [cle]);
         return r.rows[0];
     }
     const r = await db.query(`SELECT ${enTexte(c.colonne, c.type)} AS valeur FROM ${c.table} WHERE ${c.pk} = $1`, [cle]);
@@ -291,10 +369,19 @@ async function preparerModification(db, m, listes) {
     if (!base.existe) return { erreur: "enregistrement introuvable dans la base" };
     if (c.table === TABLE_MILIEU && base.nb_milieux > 1)
         return { erreur: "site à plusieurs milieux : modifier les pourcentages depuis la fiche du site" };
+    if (c.table === TABLE_PARCELLES && base.nb_parcelles === 0)
+        return { erreur: "acte sans parcelle : pas de type de propriétaire à modifier" };
+    if (c.table === TABLE_PARCELLES && base.nb_types > 1)
+        return { erreur: "parcelles de types de propriétaire différents : modifier parcelle par parcelle depuis la fiche de l'acte" };
     // Comparaison à trois points : ce que l'utilisateur a vu doit être ce qui est en base
     if (lue !== undefined && !memeValeur(c.type, lue, base.valeur))
         return { erreur: `la base a changé depuis le chargement du tableau (valeur actuelle : ${base.valeur ?? "vide"}) : recharger` };
     if (memeValeur(c.type, nouvelle, base.valeur)) return { ignoree: "valeur identique à la base" };
+    if (m.champ === "typ_site" && nouvelle === TYP_SITE_PMFU.code) {
+        if (base.valeur !== TYP_SITE_AUTRE) return { erreur: "seul un site « Autre site » (typ_site 4) peut devenir un projet MFU" };
+        const { motif } = await blocagePassagePmfu(db, m.uuid_site);
+        if (motif) return { erreur: motif };
+    }
 
     return {
         correction: {
@@ -347,6 +434,11 @@ async function appliquerCorrection(client, k, validateur) {
     const typeSql = TYPES_SQL[c.type];
     await client.query("SAVEPOINT correction");
     try {
+        if (estPassagePmfu(k)) {
+            const resultat = await passerEnProjetMfu(client, k, validateur);
+            await client.query(resultat.statut === "appliquee" ? "RELEASE SAVEPOINT correction" : "ROLLBACK TO SAVEPOINT correction");
+            return resultat;
+        }
         let r;
         if (c.table === TABLE_COMMUNES) {
             // Verrou sur l'espace, puis la liste en base doit toujours être valeur_avant
@@ -361,16 +453,28 @@ async function appliquerCorrection(client, k, validateur) {
                      ON CONFLICT (commune, espace) DO NOTHING`, [k.cle, nouvelles]);
                 r = { rowCount: 1 };
             }
+        } else if (c.table === TABLE_PARCELLES) {
+            // Verrou sur l'acte, puis toutes ses parcelles doivent toujours avoir le type valeur_avant
+            await client.query("SELECT 1 FROM sitcenca.actes_mfu WHERE uuid_acte = $1::varchar FOR UPDATE", [k.cle]);
+            const base = await lireValeurBase(client, k.champ, k.cle);
+            r = { rowCount: 0 };
+            if (base.existe && base.nb_parcelles > 0 && base.nb_types === 1 && base.valeur === k.valeur_avant) {
+                await client.query("UPDATE sitcenca.parcelles_mfu SET typ_proprietaire = $2::varchar WHERE acte_mfu = $1::varchar",
+                    [k.cle, k.valeur_nouvelle]);
+                await client.query("UPDATE sitcenca.actes_mfu SET date_modif = current_date WHERE uuid_acte = $1::varchar", [k.cle]);
+                r = { rowCount: 1 };
+            }
         } else if (c.table === TABLE_MILIEU) {
             r = k.valeur_avant === null
                 ? await client.query(
                     `INSERT INTO esp.milieux_naturels (espace, typ_milieu, pourcentage)
-                     SELECT $1, $2, NULL WHERE NOT EXISTS (SELECT 1 FROM esp.milieux_naturels WHERE espace = $1)`,
+                     SELECT $1::varchar, $2::varchar, NULL
+                      WHERE NOT EXISTS (SELECT 1 FROM esp.milieux_naturels WHERE espace = $1::varchar)`,
                     [k.cle, k.valeur_nouvelle])
                 : await client.query(
-                    `UPDATE esp.milieux_naturels SET typ_milieu = $2
-                      WHERE espace = $1 AND typ_milieu = $3
-                        AND (SELECT count(*) FROM esp.milieux_naturels WHERE espace = $1) = 1`,
+                    `UPDATE esp.milieux_naturels SET typ_milieu = $2::varchar
+                      WHERE espace = $1::varchar AND typ_milieu = $3::varchar
+                        AND (SELECT count(*) FROM esp.milieux_naturels WHERE espace = $1::varchar) = 1`,
                     [k.cle, k.valeur_nouvelle, k.valeur_avant]);
         } else {
             const dateModif = DATE_MODIF[c.table] ? `, ${DATE_MODIF[c.table]} = current_date` : "";
@@ -399,6 +503,75 @@ async function appliquerCorrection(client, k, validateur) {
         await client.query("ROLLBACK TO SAVEPOINT correction");
         return { statut: "echec", motif: String(err.message || err).split("\n")[0] };
     }
+}
+
+// Données rattachées qui n'empêchent pas le passage en projet MFU, mais imposent de garder le site (invalidé)
+const DEPENDANCES_HISTORIQUE = ["opeautres.projets"];
+
+// Le site peut-il devenir un projet MFU ? { motif } s'il ne le peut pas (données rattachées qui bloquent
+// sa suppression, mêmes contrôles que DELETE /sites/delete/site, ou géométrie), sinon { garder, historique } :
+// garder = true quand le site porte des opérations de projets autres (il sera invalidé, pas supprimé).
+async function blocagePassagePmfu(db, uuidSite) {
+    const site = (await db.query("SELECT espace, ref_pmfu_id FROM sitcenca.sites WHERE uuid_site = $1", [uuidSite])).rows[0];
+    if (!site) return { motif: "site introuvable" };
+    if (site.ref_pmfu_id) return { motif: `site déjà relié au projet MFU n° ${site.ref_pmfu_id}` };
+    const dependances = await getSiteDeleteDependances(db, uuidSite, site.espace);
+    const historique = dependances.filter((d) => DEPENDANCES_HISTORIQUE.includes(d.table));
+    const blocages = dependances.filter((d) => !DEPENDANCES_HISTORIQUE.includes(d.table)).map((d) => `${d.nombre} ${d.libelle}`);
+    const geom = (await db.query("SELECT count(*)::int AS n FROM esp.geometries WHERE espace = $1", [site.espace])).rows[0].n;
+    if (geom) blocages.push(`${geom} géométrie${geom > 1 ? "s" : ""}`);
+    if (blocages.length) return { motif: `le site a des données rattachées (${blocages.join(", ")}) : il ne peut pas devenir un projet MFU` };
+    return { garder: historique.length > 0, historique: historique.map((d) => `${d.nombre} ${d.libelle}`).join(", ") };
+}
+
+// Crée le projet MFU à partir du site, puis supprime le site et son espace, ou l'invalide s'il porte des
+// opérations de projets autres (dans le point de sauvegarde de appliquerCorrection). Projet : nom, responsable, département et communes du site, créateur = auteur de
+// la proposition, statut « En cours », date de création = celle du site. Renvoie { statut, motif }.
+async function passerEnProjetMfu(client, k, validateur) {
+    const site = (await client.query(
+        `SELECT s.uuid_site, s.espace, s.typ_site, s.code, s.date_crea, e.nom,
+                (SELECT cd_salarie FROM admin.salaries WHERE cd_salarie = s.responsable) AS responsable,
+                coalesce(nullif(left(s.code, 2), ''),
+                         (SELECT left(min(commune), 2) FROM esp.localisations WHERE espace = s.espace)) AS dep,
+                (SELECT array_agg(lo.commune ORDER BY lo.commune) FROM esp.localisations lo WHERE lo.espace = s.espace) AS insee,
+                (SELECT array_agg(coalesce(c."NOM", lo.commune) ORDER BY lo.commune)
+                   FROM esp.localisations lo LEFT JOIN terr.ign_commune c ON c."INSEE_COM" = lo.commune
+                  WHERE lo.espace = s.espace) AS communes
+           FROM sitcenca.sites s LEFT JOIN esp.espaces e ON e.uuid_espace = s.espace
+          WHERE s.uuid_site = $1
+            FOR UPDATE OF s`, [k.cle])).rows[0];
+    if (!site) return { statut: "conflit", motif: "site supprimé depuis la proposition" };
+    if (site.typ_site !== k.valeur_avant)
+        return { statut: "conflit", motif: `type de site modifié depuis la proposition (actuel : ${site.typ_site ?? "vide"})` };
+    const blocage = await blocagePassagePmfu(client, site.uuid_site);
+    if (blocage.motif) return { statut: "echec", motif: blocage.motif };
+
+    const auteur = (await client.query("SELECT auteur FROM gestint.corrections_lots WHERE uuid_lot = $1", [k.lot])).rows[0]?.auteur;
+    // Même numérotation que l'application (MAX + 1 : la séquence projets_mfu_pmfu_id_seq est en retard)
+    await client.query("LOCK TABLE sitcenca.projets_mfu IN SHARE ROW EXCLUSIVE MODE");
+    const pmfuId = (await client.query("SELECT coalesce(max(pmfu_id), 0) + 1 AS id FROM sitcenca.projets_mfu")).rows[0].id;
+    await client.query(
+        `INSERT INTO sitcenca.projets_mfu (pmfu_id, pmfu_nom, pmfu_responsable, pmfu_createur, pmfu_dep,
+                                           pmfu_commune_insee, pmfu_commune_nom, pmfu_status, pmfu_creation, pmfu_derniere_maj)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9::date, current_date), current_date)`,
+        [pmfuId, site.nom || site.code || "Projet sans nom", site.responsable, auteur, site.dep,
+            site.insee, site.communes, PMFU_STATUT_EN_COURS, site.date_crea]);
+    await journaliser(client, validateur, "sitcenca.projets_mfu", String(pmfuId), "INSERT");
+    const nomSite = site.code || site.nom;
+    if (blocage.garder) {
+        await client.query(
+            "UPDATE sitcenca.sites SET validite = false, actuel = false, ref_pmfu_id = $2 WHERE uuid_site = $1",
+            [site.uuid_site, pmfuId]);
+        await journaliser(client, validateur, "sitcenca.sites", site.uuid_site, "UPDATE");
+        return {
+            statut: "appliquee",
+            motif: `projet MFU n° ${pmfuId} créé ; site ${nomSite} gardé, invalidé et relié au projet `
+                + `(lieu de ${blocage.historique})`,
+        };
+    }
+    await supprimerSiteEtEspace(client, site.uuid_site, site.espace);
+    await journaliser(client, validateur, "sitcenca.sites", site.uuid_site, "DELETE");
+    return { statut: "appliquee", motif: `projet MFU n° ${pmfuId} créé ; site ${nomSite} supprimé` };
 }
 
 // Salarié connecté et ses droits sur les corrections
@@ -436,7 +609,7 @@ async function nomsCommunes(db, valeur) {
 }
 
 module.exports = {
-    SQL_TABLEAU, CHAMPS, COLONNES, TABLE_MILIEU,
+    SQL_TABLEAU, CHAMPS, COLONNES, TABLE_MILIEU, estPassagePmfu,
     lireListes, normaliser, memeValeur, lireValeurBase, preparerModifications, enregistrerCorrections,
     appliquerCorrection, droitsSalarie, libelleValeur, nomsCommunes, vide,
 };

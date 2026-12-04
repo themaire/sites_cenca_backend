@@ -130,13 +130,17 @@ router.get("/selectors", async (req, res) => {
 // ─── GET /sites/autres/projets ────────────────────────────────────────────────
 // Recherche de projets. Paramètres (tous facultatifs) : annee, typ_projet, responsable, statut,
 // uuid_site (projets dont une opération est localisée sur le site ; uuid du site ou de son espace), cd_localisation, texte
-// (nom du projet ou détail d'une opération, sans accents), limite (500 par défaut, 2000 maxi)
+// (nom du projet ou détail d'une opération, sans accents), pmfu_id (projets liés à un projet MFU : opérations localisées
+// sur le projet, cd_localisation « PMFU_<id> », ou sur l'espace d'un site relié au projet par ref_pmfu_id, ex. un
+// ancien « Autre site » passé en projet MFU), limite (500 par défaut, 2000 maxi)
 router.get("/projets", async (req, res) => {
     const p = req.query;
     const annee = vide(p.annee) ? null : parseInt(p.annee, 10);
     if (annee !== null && isNaN(annee)) return res.status(400).json({ success: false, message: "annee invalide." });
     const limite = Math.min(parseInt(p.limite, 10) || 500, 2000);
     const texte = vide(p.texte) ? null : String(p.texte).trim();
+    const pmfuId = vide(p.pmfu_id) ? null : parseInt(p.pmfu_id, 10);
+    if (pmfuId !== null && isNaN(pmfuId)) return res.status(400).json({ success: false, message: "pmfu_id invalide." });
     try {
         const result = await pool.query(
             `WITH sel AS (
@@ -158,6 +162,10 @@ router.get("/projets", async (req, res) => {
                    AND ($7::text IS NULL OR unaccent(p.nom) ILIKE unaccent('%' || $7 || '%') OR p.uuid_proj IN (
                         SELECT o.projet FROM opeautres.operations o
                          WHERE unaccent(o.detail) ILIKE unaccent('%' || $7 || '%')))
+                   AND ($9::int IS NULL OR p.uuid_proj IN (
+                        SELECT o.projet FROM opeautres.operations o JOIN opeautres.localisations l ON l.uuid_ope = o.uuid_ope
+                         WHERE l.cd_localisation IN (SELECT 'PMFU_' || $9::int
+                                                     UNION SELECT espace FROM sitcenca.sites WHERE ref_pmfu_id = $9::int)))
                  ORDER BY p.annee DESC NULLS LAST, p.date_crea DESC NULLS LAST, p.nom
                  LIMIT $8
             ), ope AS (
@@ -183,7 +191,7 @@ router.get("/projets", async (req, res) => {
               LEFT JOIN admin.salaries s ON s.cd_salarie = sel.responsable
              ORDER BY sel.annee DESC NULLS LAST, sel.date_crea DESC NULLS LAST, sel.nom`,
             [annee, p.typ_projet || null, p.responsable || null, p.statut || null, p.uuid_site || null,
-                p.cd_localisation || null, texte, limite]
+                p.cd_localisation || null, texte, limite, pmfuId]
         );
         sendJson(res, result.rows);
     } catch (err) {

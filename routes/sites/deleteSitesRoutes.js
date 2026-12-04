@@ -22,6 +22,7 @@ const { authenticateToken } = require("../../fonctions/fonctionsAuth.js");
 // Fonctions et connexion à PostgreSQL
 const { ExecuteQuerySite } = require("../../fonctions/fonctionsSites.js");
 const pool = require("../../dbPool/poolConnect.js");
+const { getSiteDeleteDependances, supprimerSiteEtEspace } = require("../../fonctions/suppressionSite.js");
 
 // Generateur de requetes SQL
 const { generateDeleteQuery } = require("../../fonctions/querys.js");
@@ -336,55 +337,8 @@ router.delete("/delete/docplan_unites_gestion/uuid_ug=:uuid_ug", (req, res) => {
     );
 });
 
-// Données rattachées à un site (ou à son espace) qui empêchent sa suppression.
-// On ne supprime que les sites "vides" (ex. créés par erreur) : si une de ces tables
-// contient des lignes, la route répond 409 avec la liste, sans rien supprimer.
-// ref = "site" → comparé à uuid_site, ref = "espace" → comparé à uuid_espace.
-// sql (optionnel) → sous-requête de comptage complète quand le lien n'est pas une simple colonne
-// ($1 = uuid_site, $2 = uuid_espace).
-const SITE_DELETE_BLOCKERS = [
-    { table: "opegerer.projets", colonne: "site", ref: "site", libelle: "projets (et leurs opérations)" },
-    {
-        // Projets "autres" : rattachés à l'espace via la localisation de leurs opérations
-        // (opeautres.localisations.cd_localisation = uuid_espace, cf. vue ope.listeprojets)
-        table: "opeautres.projets",
-        libelle: "projets autres (et leurs opérations)",
-        sql: `SELECT count(DISTINCT ope.projet)
-                FROM opeautres.localisations loc
-                JOIN opeautres.operations ope ON ope.uuid_ope::text = loc.uuid_ope::text
-               WHERE loc.cd_localisation::text = $2`,
-    },
-    { table: "opegerer.historiques", colonne: "site", ref: "site", libelle: "historiques d'opérations" },
-    { table: "sitcenca.actes_mfu", colonne: "site", ref: "site", libelle: "actes MFU" },
-    { table: "sitcenca.actes_mfu_multi", colonne: "ref_uuid_site", ref: "site", libelle: "rattachements à des actes MFU multi-sites" },
-    { table: "sitcenca.conservateurs", colonne: "site", ref: "site", libelle: "conservateurs" },
-    { table: "sitcenca.agriculteurs_contrats", colonne: "site", ref: "site", libelle: "contrats agriculteurs" },
-    { table: "docplan.documents", colonne: "site", ref: "site", libelle: "documents de planification" },
-    { table: "docplan.sites_ecg", colonne: "site", ref: "site", libelle: "entités cohérentes de gestion" },
-    { table: "librevo.entites", colonne: "site", ref: "site", libelle: "entités libre évolution" },
-    { table: "mescomp.sites_mc", colonne: "site", ref: "site", libelle: "mesures compensatoires" },
-    { table: "librevo.localisation", colonne: "espace", ref: "espace", libelle: "localisations libre évolution" },
-    { table: "n2000.ao_espaces", colonne: "espace", ref: "espace", libelle: "Natura 2000 : AO espaces" },
-    { table: "n2000.contrats", colonne: "espace", ref: "espace", libelle: "Natura 2000 : contrats" },
-    { table: "n2000.docob", colonne: "espace", ref: "espace", libelle: "Natura 2000 : DOCOB" },
-];
-
-// Compte les données rattachées qui empêchent la suppression du site.
-// db = pool ou client de transaction. Renvoie [{ table, libelle, nombre }] (vide si supprimable).
-async function getSiteDeleteDependances(db, uuidSite, uuidEspace) {
-    const countSql = SITE_DELETE_BLOCKERS.map(
-        (b, i) =>
-            b.sql
-                ? `(${b.sql}) AS c${i}`
-                : `(SELECT count(*) FROM ${b.table} WHERE ${b.colonne}::text = $${b.ref === "site" ? 1 : 2}) AS c${i}`
-    ).join(", ");
-    const counts = (await db.query("SELECT " + countSql, [uuidSite, uuidEspace])).rows[0];
-    return SITE_DELETE_BLOCKERS.map((b, i) => ({
-        table: b.table,
-        libelle: b.libelle,
-        nombre: parseInt(counts["c" + i], 10),
-    })).filter((d) => d.nombre > 0);
-}
+// Données rattachées qui empêchent la suppression d'un site, et suppression du site avec son espace :
+// fonctions/suppressionSite.js (partagé avec le passage en projet MFU des corrections en masse)
 
 // Contenu propre à l'espace, qui partirait en cascade avec lui (informatif, non bloquant).
 async function getSiteCascadeContent(db, uuidEspace) {
@@ -480,17 +434,7 @@ router.delete("/delete/site/uuid_site=:uuid", authenticateToken, async (req, res
             });
         }
 
-        await client.query("DELETE FROM sitcenca.sites WHERE uuid_site = $1", [uuidSite]);
-        if (uuidEspace) {
-            // Historique technique des ajouts de géométrie (rempli par le trigger tg_fill_histo_geom) :
-            // sa clé étrangère sans cascade bloquerait la suppression des géométries de l'espace.
-            await client.query(
-                `DELETE FROM esp.histo_add_geometrie
-                 WHERE geom_id IN (SELECT geom_id FROM esp.geometries WHERE espace = $1)`,
-                [uuidEspace]
-            );
-            await client.query("DELETE FROM esp.espaces WHERE uuid_espace = $1", [uuidEspace]);
-        }
+        await supprimerSiteEtEspace(client, uuidSite, uuidEspace);
 
         await client.query("COMMIT");
 
@@ -571,12 +515,70 @@ router.delete("/conservateur/uuid_site=:uuid_site/uuid_ann=:uuid_ann", authentic
 // La route est maintenant gérée par handleDelete dans fonctions/routeHandlers.js
 // C'est plus propre et évite la duplication de code
 // On délègue la logique de suppression à handleDelete qui est un fichier à part, partagé entre plusieurs routes si besoin
-router.delete("/delete/:table/:uuidName=:id/:idBisName?/:idBis?", (req, res) => {
+//
+// handleDelete insère le nom de table et de colonne de l'URL dans le SQL : la route n'accepte que les couples
+// (table, colonnes) ci-dessous, ceux qu'utilise le front (relevés dans sites_cenca le 2026-12-01), et exige un JWT.
+// Une table absente de la liste répond 403 : l'ajouter ici si le front en a besoin.
+const SUPPRESSIONS_GENERIQUES = {
+    "opegerer.projets": ["uuid_proj"],
+    "opegerer.operations": ["uuid_ope"],
+    "opegerer.objectifs": ["uuid_objectif"],
+    "opegerer.localisations": ["loc_id"],
+    "opegerer.operation_animaux": ["uuid_ope", "checkbox_id"],
+    "opegerer.operation_financeurs": ["uuid_ope", "checkbox_id"],
+    "sitcenca.actes_mfu": ["uuid_acte"],
+    "sitcenca.actes_mfu_multi": ["ref_uuid_acte"],
+    "sitcenca.parcelles_mfu": ["uuid_parcelle"],
+    "sitcenca.projets_mfu": ["pmfu_id"],
+};
+
+// Données rattachées à un projet MFU qui empêchent sa suppression : opérations des projets autres localisées
+// sur lui (opeautres.localisations « PMFU_<id> », sans clé étrangère) et sites qui lui sont reliés (ref_pmfu_id,
+// ex. ancien « Autre site » gardé lors d'un passage en projet MFU : le lien serait perdu).
+async function dependancesProjetMfu(pmfuId) {
+    const r = await pool.query(
+        `SELECT (SELECT count(*) FROM opeautres.localisations WHERE cd_localisation = 'PMFU_' || $1::int)::int AS operations,
+                (SELECT count(*) FROM sitcenca.sites WHERE ref_pmfu_id = $1::int)::int AS sites`,
+        [pmfuId]
+    );
+    const { operations, sites } = r.rows[0];
+    return [
+        operations && `${operations} opération${operations > 1 ? "s" : ""} de projets autres localisée${operations > 1 ? "s" : ""} sur ce projet`,
+        sites && `${sites} site${sites > 1 ? "s" : ""} relié${sites > 1 ? "s" : ""} à ce projet`,
+    ].filter(Boolean);
+}
+
+router.delete("/delete/:table/:uuidName=:id/:idBisName?/:idBis?", authenticateToken, async (req, res) => {
+    const { table, uuidName, idBisName, idBis } = req.params;
+    const colonnes = SUPPRESSIONS_GENERIQUES[table];
+    const attendu = colonnes && colonnes[0] === uuidName
+        && (colonnes.length === 2 ? colonnes[1] === idBisName && idBis !== undefined : idBisName === undefined);
+    if (!attendu) {
+        console.warn(`[suppression] refusée : ${table} / ${uuidName}${idBisName ? " / " + idBisName : ""} (${req.tokenInfos?.identifiant})`);
+        return res.status(403).json({ success: false, message: "Suppression non autorisée sur cette table.", code: 1 });
+    }
+    if (table === "sitcenca.projets_mfu") {
+        const pmfuId = parseInt(req.params.id, 10);
+        if (isNaN(pmfuId)) return res.status(400).json({ success: false, message: "pmfu_id invalide.", code: 1 });
+        try {
+            const dependances = await dependancesProjetMfu(pmfuId);
+            if (dependances.length) {
+                return res.status(409).json({
+                    success: false, code: 1,
+                    message: "Suppression impossible : " + dependances.join(", ") + ".",
+                    data: { dependances },
+                });
+            }
+        } catch (error) {
+            console.error("Erreur lors du contrôle du projet MFU " + pmfuId + " :", error);
+            return res.status(500).json({ success: false, message: "Erreur lors de la vérification du projet MFU.", code: 1 });
+        }
+    }
     handleDelete(req, res, pool);
 });
 
 // Supprimer un fichier
-router.delete("/delete/:table", (req, res) => {
+router.delete("/delete/:table", authenticateToken, (req, res) => {
     const table = req.params.table.split(".");
     const doc_path = req.query.doc_path;
     console.log("doc_path : " + doc_path);
