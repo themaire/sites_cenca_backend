@@ -10,11 +10,7 @@ services:
     user: "0:0"  # root pour lire les certificats SSL montés en lecture seule
     environment:
       - NODE_ENV=production  # absent du .env : sans lui le code démarre en HTTP (development)
-      # Prod sur le serveur Ollama principal ; le dev (npm start, .env) utilise un autre serveur (Raspberry Pi) :
-      # deux backends sur le même Ollama se ralentissent et se vident le cache du prompt l'un l'autre
-      - OLLAMA_URL=http://192.168.1.26:11434
-      - OLLAMA_MODEL=gemma4:26b
-      - OLLAMA_NUM_CTX=32768  # le .env du dev le réduit pour le portable
+      # Ollama (OLLAMA_URL, OLLAMA_MODEL, OLLAMA_NUM_CTX) : pris dans le .env monté, identique au dev
     volumes:
       - /etc/letsencrypt/live/si-10.cen-champagne-ardenne.org:/etc/letsencrypt/live/si-10.cen-champagne-ardenne.org:ro
       - /mnt/storage_data/app/:/mnt/storage_data/app/

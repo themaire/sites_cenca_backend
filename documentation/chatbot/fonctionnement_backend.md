@@ -9,6 +9,9 @@ Route `POST /chat` (`routes/chatRoutes.js`), client MCP `fonctions/clientMcp.js`
 3. **Sonneur occupé** : si tous les serveurs Ollama ont déjà `CHAT_SIMULTANES_MAX` questions en cours, réponse `503` `sonneur_occupe` (voir plus bas).
 4. **Flux SSE** ouvert : événements `attente`, `outil`, `texte`, `fin`, `erreur`, et un commentaire `: ping` toutes les 20 s pour qu'aucun proxy ne coupe la connexion pendant la lecture du prompt.
 5. **Boucle d'outils** : le modèle (Gemma 4 via Ollama) reçoit le prompt système, l'historique et la liste blanche des outils MCP (`OUTILS_AUTORISES`) ; chaque appel d'outil passe par le serveur MCP (`mcp/`), son résultat est rendu au modèle, jusqu'à la réponse finale.
+
+   Les longues listes ne montrent au modèle que leurs 30 premières lignes, suivies d'une « Répartition exacte » calculée sur toutes les lignes (département, type, statut, année, objectif = début du titre des projets). Sans l'année, une liste de projets triée du plus récent au plus ancien ne montrait que 2026 : le modèle concluait à tort qu'il n'y avait rien en 2025 (cas réel du 26/10/2026). `rechercher_projets` renvoie aussi le total avant sa limite (`total_projets`, `limite_atteinte`).
+
 6. **Fin** : événement `fin` (outils appelés, durée, modèle, questions restantes) et une ligne `[chat]` dans le journal du backend. Chaque question incrémente aussi le compteur Prometheus `sonneur_questions_total{issue}` de `/metrics` (`reponse`, `aide`, `occupe`, `erreur`, `interrompue`), une seule fois.
 
 ## Arrêt de la génération
@@ -52,19 +55,11 @@ Le même mécanisme s'applique au délai global de `OLLAMA_TIMEOUT_MS` (15 min p
 
 Le prompt système, avec la description des outils, est relu entièrement par Ollama dès qu'il change (environ 5 min 30 sur le serveur actuel) ; tant qu'il ne change pas, le cache de préfixe d'Ollama le réutilise et les questions suivantes vont beaucoup plus vite. Toute modification du prompt, des consignes ou des outils refait donc payer la première question. Pour garder les réponses rapides : peu de tours d'outils (outils qui répondent en un appel, comme `travaux_site`), résultats compacts, et capacités hors du prompt (servies par la réponse directe aux questions d'aide).
 
-## Serveurs Ollama de dev et de prod
+## Serveur Ollama
 
-- **Prod** : `docker-compose.yml` impose `OLLAMA_URL` (gros serveur 192.168.1.26, CPU), `OLLAMA_MODEL=gemma4:26b` et `OLLAMA_NUM_CTX=32768`, quel que soit le `.env` copié dans l'image.
-- **Dev** (`npm start`, `.env`) : portable ZBook en premier (`gemma4:12b`, contexte 16 384), gros serveur en secours s'il est éteint ou injoignable. Deux backends sur le même Ollama se ralentissent et se vident mutuellement le cache du prompt.
-- **Couches sur la carte graphique** : troisième champ de `OLLAMA_URL` (`url|modèle|num_gpu`). Sur la RTX A500 (4 Go) du portable, Ollama ne plaçait d'office que 7 couches sur 49 ; mesures du 2026-10-20 avec `OLLAMA_FLASH_ATTENTION=1` et `OLLAMA_KV_CACHE_TYPE=q8_0` :
+Dev et prod utilisent le même serveur Ollama, désormais équipé d'une carte graphique : `OLLAMA_URL=http://192.168.1.26:11434`, `OLLAMA_MODEL=gemma4:26b`, `OLLAMA_NUM_CTX=32768`. Ces valeurs ne sont que dans le `.env` : `npm start` le lit directement, et le conteneur `node_app` le reçoit monté en `/app/.env` (`docker-compose.yml` ne les redéfinit plus).
 
-| Couches | Lecture du prompt | Écriture |
-|---|---|---|
-| automatique | 120 j/s | 5,0 j/s |
-| 12 | 166 j/s | 5,4 j/s |
-| **15 (retenu)** | **173 j/s** | **5,4 j/s** |
-| 18 | 196 j/s | 4,3 j/s |
-| 21 | 177 j/s | 3,8 j/s |
+`OLLAMA_URL` accepte toujours plusieurs serveurs et le format `url|modèle|num_gpu` (troisième champ = couches placées sur la carte graphique), si un second serveur revient un jour.
 
-Au-delà de 15, Windows déborde de la mémoire vidéo vers la mémoire partagée et l'écriture ralentit. Pour comparaison, le gros serveur lit 27 j/s et écrit 5,5 j/s ; `gemma4:26b` ne tient pas sur le portable (0,2 j/s).
+Le compteur de `CHAT_SIMULTANES_MAX` est propre à chaque processus : quand un backend de dev et la prod tournent en même temps, chacun peut envoyer une question au serveur, qui en traite alors deux à la fois.
 
